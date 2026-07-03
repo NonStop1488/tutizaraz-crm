@@ -207,7 +207,7 @@ def list_quality_reports(
     convs = (
         db.query(models.Conversation)
         .filter(models.Conversation.quality_report.isnot(None))
-        .order_by(models.Conversation.updated_at.desc())
+        .order_by(models.Conversation.updated_at.asc())
         .all()
     )
     result = []
@@ -221,12 +221,121 @@ def list_quality_reports(
             "external_id": c.external_id,
             "customer_name": c.customer_name,
             "score": c.quality_score,
+            "updated_at": c.updated_at.isoformat() if c.updated_at else None,
             "summary": report.get("summary", ""),
             "strengths": report.get("strengths", []),
             "improvements": report.get("improvements", []),
             "operator_feedback": report.get("operator_feedback", ""),
+            "tone_rating": report.get("tone_rating"),
+            "clarity_rating": report.get("clarity_rating"),
+            "resolution_rating": report.get("resolution_rating"),
+            "message_count": report.get("message_count", 0),
+            "human_only": report.get("human_only", False),
         })
     return result
+
+
+@router.get("/api/reports/operator-stats")
+def operator_stats(
+    db: Session = Depends(get_db),
+    _auth: bool = Depends(require_auth),
+):
+    """
+    Зведена аналітика з динамікою: порівнює кожну наступну розмову з попередніми,
+    визначає тренд (покращення / погіршення / стабільно), рахує середні показники.
+    """
+    convs = (
+        db.query(models.Conversation)
+        .filter(
+            models.Conversation.quality_report.isnot(None),
+            models.Conversation.quality_score.isnot(None),
+        )
+        .order_by(models.Conversation.updated_at.asc())
+        .all()
+    )
+
+    if not convs:
+        return {"total": 0, "scores": [], "avg": None, "trend": "none", "stats": []}
+
+    scores = []
+    stats = []
+    for i, c in enumerate(convs):
+        try:
+            report = json.loads(c.quality_report)
+        except Exception:
+            report = {}
+
+        score = c.quality_score
+        scores.append(score)
+
+        # Тренд: порівнюємо з середнім попередніх 3 розмов
+        prev_scores = scores[max(0, i - 3):i]
+        if len(prev_scores) >= 1:
+            prev_avg = sum(prev_scores) / len(prev_scores)
+            diff = score - prev_avg
+            if diff >= 1:
+                trend = "up"
+            elif diff <= -1:
+                trend = "down"
+            else:
+                trend = "stable"
+        else:
+            trend = "first"
+            prev_avg = None
+
+        stats.append({
+            "index": i + 1,
+            "channel": c.channel,
+            "external_id": c.external_id,
+            "customer_name": c.customer_name,
+            "score": score,
+            "trend": trend,
+            "prev_avg": round(prev_avg, 1) if prev_avg else None,
+            "tone_rating": report.get("tone_rating"),
+            "clarity_rating": report.get("clarity_rating"),
+            "resolution_rating": report.get("resolution_rating"),
+            "message_count": report.get("message_count", 0),
+            "summary": report.get("summary", ""),
+            "operator_feedback": report.get("operator_feedback", ""),
+            "strengths": report.get("strengths", []),
+            "improvements": report.get("improvements", []),
+            "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+        })
+
+    avg = round(sum(scores) / len(scores), 1)
+
+    # Загальний тренд: порівнюємо першу і останню половину
+    mid = len(scores) // 2
+    if mid > 0:
+        first_half_avg = sum(scores[:mid]) / mid
+        second_half_avg = sum(scores[mid:]) / len(scores[mid:])
+        diff = second_half_avg - first_half_avg
+        overall_trend = "up" if diff >= 0.5 else "down" if diff <= -0.5 else "stable"
+    else:
+        overall_trend = "stable"
+
+    # Найчастіші поради покращення (для сводного звіту)
+    all_improvements = []
+    for c in convs:
+        try:
+            r = json.loads(c.quality_report)
+            all_improvements.extend(r.get("improvements", []))
+        except Exception:
+            pass
+
+    from collections import Counter
+    top_improvements = [item for item, _ in Counter(all_improvements).most_common(5)]
+
+    return {
+        "total": len(convs),
+        "avg": avg,
+        "best": max(scores),
+        "worst": min(scores),
+        "trend": overall_trend,
+        "top_improvements": top_improvements,
+        "scores": scores,
+        "stats": stats,
+    }
 
 
 @router.get("/public/website-chat/{session_id}/messages")

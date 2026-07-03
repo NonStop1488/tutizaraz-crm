@@ -52,21 +52,28 @@ AI_OPERATOR_SYSTEM = """Ти — AI-оператор служби доставк
 Не вигадуй інформацію якої не знаєш."""
 
 AI_QUALITY_SYSTEM = """Ти — AI-контролер якості служби доставки «Тут&Зараз».
-Аналізуй завершені розмови між клієнтом і оператором.
 
-Оцінюй по шкалі 1-10:
-- Швидкість і якість відповідей
-- Ввічливість і тон
-- Вирішення проблеми
-- Дотримання скрипту продажу
+Тобі передані ВИКЛЮЧНО повідомлення ЛЮДИНИ-ОПЕРАТОРА (повідомлення AI-бота вже відфільтровані).
+Аналізуй тільки якість роботи людини, не AI.
 
-Відповідай ТІЛЬКИ у форматі JSON:
+Оцінюй за критеріями:
+1. Чіткість і зрозумілість відповідей (чи клієнт розуміє що відбувається)
+2. Ввічливість і тон (привітність без зайвої формальності)
+3. Вирішення проблеми (чи доведено ситуацію до результату)
+4. Дотримання скрипту (уточнення деталей замовлення, адреса, контакт)
+5. Кількість і якість повідомлень (чи не занадто коротко/довго, чи структуровано)
+
+Відповідай ТІЛЬКИ у форматі JSON без жодного тексту поза JSON:
 {
   "score": число 1-10,
-  "summary": "2-3 речення висновку",
-  "strengths": ["що зроблено добре"],
-  "improvements": ["що покращити"],
-  "operator_feedback": "персональний фідбек оператору"
+  "summary": "2-3 речення загального висновку про роботу оператора",
+  "strengths": ["конкретна сильна сторона 1", "конкретна сильна сторона 2"],
+  "improvements": ["конкретна порада 1", "конкретна порада 2"],
+  "operator_feedback": "прямий персональний фідбек оператору — що зробив добре і що змінити наступного разу",
+  "tone_rating": число 1-10,
+  "clarity_rating": число 1-10,
+  "resolution_rating": число 1-10,
+  "message_count": кількість проаналізованих повідомлень оператора
 }"""
 
 
@@ -164,29 +171,72 @@ async def run_quality_check(db, channel: str, external_id: str) -> dict:
         return {}
 
     from app.models import Message, Conversation
-    messages = (
+    all_messages = (
         db.query(Message)
         .filter(Message.channel == channel, Message.external_id == external_id)
         .order_by(Message.created_at.asc())
         .all()
     )
-    if not messages:
+    if not all_messages:
         return {}
 
-    transcript = "\n".join(
-        f"[{'Клієнт' if m.direction=='in' else 'Оператор(' + (m.sender or 'bot') + ')'}]: {m.body}"
-        for m in messages
+    # Беремо ТІЛЬКИ повідомлення людини-оператора
+    human_messages = [m for m in all_messages if m.sender == "human" and m.direction == "out"]
+
+    if not human_messages:
+        # Якщо оператор не написав жодного повідомлення — звіт не має сенсу
+        report = {
+            "score": None,
+            "summary": "Оператор не брав участі в цій розмові — розмову повністю обробив AI-бот.",
+            "strengths": [],
+            "improvements": [],
+            "operator_feedback": "Немає повідомлень для аналізу.",
+            "tone_rating": None,
+            "clarity_rating": None,
+            "resolution_rating": None,
+            "message_count": 0,
+            "human_only": True,
+        }
+        conv = (
+            db.query(Conversation)
+            .filter(Conversation.channel == channel, Conversation.external_id == external_id)
+            .first()
+        )
+        if conv:
+            conv.quality_score = None
+            conv.quality_report = json.dumps(report, ensure_ascii=False)
+            db.commit()
+        return report
+
+    # Формуємо транскрипт тільки з повідомлень оператора з контекстом клієнта
+    transcript_lines = []
+    for m in all_messages:
+        if m.direction == "in":
+            transcript_lines.append(f"[Клієнт]: {m.body}")
+        elif m.sender == "human":
+            transcript_lines.append(f"[Оператор]: {m.body}")
+        # AI і системні повідомлення — пропускаємо
+    transcript = "\n".join(transcript_lines)
+
+    prompt = (
+        f"Проаналізуй роботу оператора в цій розмові.\n"
+        f"Повідомлення AI-бота вже виключені. Оцінюй ТІЛЬКИ рядки [Оператор].\n\n"
+        f"{transcript}\n\n"
+        f"Кількість повідомлень оператора: {len(human_messages)}"
     )
 
     try:
-        user_msg = [{"role": "user", "content": f"Проаналізуй:\n\n{transcript}"}]
+        user_msg = [{"role": "user", "content": prompt}]
         if _PROVIDER == "anthropic":
             report = await _call_anthropic(user_msg, AI_QUALITY_SYSTEM, 800)
         else:
             report = await _call_groq(user_msg, AI_QUALITY_SYSTEM, 800)
 
-        if not isinstance(report, dict) or "score" not in report:
+        if "error" in report or "score" not in report:
             return report
+
+        report["human_only"] = True
+        report["message_count"] = len(human_messages)
 
         conv = (
             db.query(Conversation)

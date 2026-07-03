@@ -295,29 +295,138 @@ async function loadPublications(){
 document.getElementById("refreshReports").addEventListener("click", loadReports);
 
 async function loadReports(){
-  const res = await apiFetch("/api/reports/quality");
+  const res = await apiFetch("/api/reports/operator-stats");
   if(!res.ok) return;
-  const reports = await res.json();
+  const data = await res.json();
+  renderReports(data);
+}
+
+function renderReports(data){
   const container = document.getElementById("reportsList");
   const empty = document.getElementById("reportsEmpty");
-  if(!reports.length){ container.innerHTML = ""; empty.hidden = false; return; }
+
+  if(!data.total){
+    container.innerHTML = "";
+    empty.hidden = false;
+    return;
+  }
   empty.hidden = true;
-  container.innerHTML = reports.map(r => {
-    const scoreClass = r.score >= 8 ? "score-hi" : r.score >= 5 ? "score-mid" : "score-lo";
-    return `<div class="report-card">
-      <div class="report-header">
-        <div>
-          <div style="font-size:15px;font-weight:700">${esc(r.customer_name)||"Невідомий клієнт"}</div>
-          <div style="font-size:12px;opacity:.6">${CH_LABELS[r.channel]||r.channel} · ${r.external_id}</div>
-        </div>
-        <div class="${scoreClass} score-circle">${r.score}</div>
+
+  const trendIcon = t => t==="up" ? "↑" : t==="down" ? "↓" : "→";
+  const trendColor = t => t==="up" ? "var(--text-success)" : t==="down" ? "var(--text-danger)" : "var(--text-muted)";
+  const scoreColor = s => s>=8 ? "#27500A" : s>=5 ? "#633806" : "#791F1F";
+  const scoreBg = s => s>=8 ? "#EAF3DE" : s>=5 ? "#FAEEDA" : "#FCEBEB";
+  const ratingBar = (val) => val == null ? "—" : `
+    <div style="display:flex;align-items:center;gap:6px">
+      <div style="flex:1;height:4px;background:var(--border);border-radius:2px">
+        <div style="width:${val*10}%;height:100%;background:${val>=7?'#639922':val>=5?'#BA7517':'#E24B4A'};border-radius:2px"></div>
       </div>
-      <div class="report-section"><strong>Висновок</strong>${esc(r.summary)}</div>
-      ${r.strengths?.length ? `<div class="report-section"><strong>Сильні сторони</strong><ul>${r.strengths.map(s=>`<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
-      ${r.improvements?.length ? `<div class="report-section"><strong>Покращення</strong><ul>${r.improvements.map(s=>`<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
-      ${r.operator_feedback ? `<div class="report-section"><strong>Фідбек оператору</strong>${esc(r.operator_feedback)}</div>` : ""}
+      <span style="font-size:11px;font-family:var(--font-mono);color:var(--text-muted)">${val}/10</span>
     </div>`;
-  }).join("");
+
+  // Зведений дашборд
+  const overallTrend = data.trend;
+  const topFixes = data.top_improvements?.length
+    ? `<div style="margin-top:12px">
+        <div style="font-size:11px;font-weight:500;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Найчастіші поради</div>
+        ${data.top_improvements.map(t=>`<div style="font-size:12px;color:var(--text-secondary);padding:3px 0;border-bottom:0.5px solid var(--border)">• ${esc(t)}</div>`).join("")}
+       </div>` : "";
+
+  // Мінікрафік балів
+  const sparkMax = Math.max(...data.scores, 10);
+  const sparkW = 220, sparkH = 40;
+  const pts = data.scores.map((s,i)=>{
+    const x = data.scores.length<2 ? sparkW/2 : (i/(data.scores.length-1))*sparkW;
+    const y = sparkH - (s/sparkMax)*sparkH;
+    return `${x},${y}`;
+  }).join(" ");
+
+  const dashboard = `
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px">
+      <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
+        <div style="font-size:22px;font-weight:500;color:var(--text-primary)">${data.avg}</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Середній бал</div>
+      </div>
+      <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
+        <div style="font-size:22px;font-weight:500;color:${trendColor(overallTrend)}">${trendIcon(overallTrend)}</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Загальний тренд</div>
+      </div>
+      <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
+        <div style="font-size:22px;font-weight:500;color:#27500A">${data.best}</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Найкращий бал</div>
+      </div>
+      <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
+        <div style="font-size:22px;font-weight:500;color:var(--text-primary)">${data.total}</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Розмов проаналізовано</div>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 220px;gap:16px;margin-bottom:20px;align-items:start">
+      <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
+        <div style="font-size:12px;font-weight:500;color:var(--text-muted);margin-bottom:10px">Динаміка балів</div>
+        <svg width="100%" height="${sparkH}" viewBox="0 0 ${sparkW} ${sparkH}" preserveAspectRatio="none">
+          <polyline points="${pts}" fill="none" stroke="#378ADD" stroke-width="2" stroke-linejoin="round"/>
+          ${data.scores.map((s,i)=>{
+            const x = data.scores.length<2 ? sparkW/2 : (i/(data.scores.length-1))*sparkW;
+            const y = sparkH - (s/sparkMax)*sparkH;
+            return `<circle cx="${x}" cy="${y}" r="3" fill="${scoreBg(s)}" stroke="${scoreColor(s)}" stroke-width="1.5"/>`;
+          }).join("")}
+        </svg>
+        <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text-muted);margin-top:4px">
+          <span>Розмова 1</span><span>Остання</span>
+        </div>
+      </div>
+      <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
+        <div style="font-size:12px;font-weight:500;color:var(--text-muted);margin-bottom:8px">Що покращити</div>
+        ${topFixes || '<span style="font-size:12px;color:var(--text-muted)">Поки немає даних</span>'}
+      </div>
+    </div>
+  `;
+
+  // Список розмов з динамікою
+  const cards = data.stats.slice().reverse().map(s => `
+    <div style="background:var(--surface-1);border-radius:var(--radius);padding:16px;margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+        <div style="width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:500;background:${scoreBg(s.score)};color:${scoreColor(s.score)};flex-shrink:0">${s.score}</div>
+        <div style="flex:1">
+          <div style="font-size:14px;font-weight:500;color:var(--text-primary)">${esc(s.customer_name)||"Без імені"} · <span style="font-family:var(--font-mono);font-size:12px;color:var(--text-muted)">${CH_LABELS[s.channel]||s.channel}</span></div>
+          <div style="font-size:12px;color:var(--text-muted)">${fmtTime(s.updated_at)} · ${s.message_count} повідомл. оператора</div>
+        </div>
+        <div style="text-align:right;flex-shrink:0">
+          ${s.trend !== "first" ? `
+          <div style="font-size:18px;font-weight:500;color:${trendColor(s.trend)}">${trendIcon(s.trend)}</div>
+          <div style="font-size:11px;color:var(--text-muted)">${s.prev_avg != null ? `попер. сер. ${s.prev_avg}` : ""}</div>` : `<div style="font-size:11px;color:var(--text-muted)">перша розмова</div>`}
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px">
+        <div><div style="font-size:11px;color:var(--text-muted);margin-bottom:4px">Тон</div>${ratingBar(s.tone_rating)}</div>
+        <div><div style="font-size:11px;color:var(--text-muted);margin-bottom:4px">Чіткість</div>${ratingBar(s.clarity_rating)}</div>
+        <div><div style="font-size:11px;color:var(--text-muted);margin-bottom:4px">Вирішення</div>${ratingBar(s.resolution_rating)}</div>
+      </div>
+
+      <div style="font-size:13px;color:var(--text-secondary);margin-bottom:10px">${esc(s.summary)}</div>
+
+      ${s.strengths?.length ? `
+      <div style="margin-bottom:8px">
+        <div style="font-size:11px;font-weight:500;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Добре</div>
+        ${s.strengths.map(t=>`<div style="font-size:12px;color:var(--text-secondary);padding:2px 0">✓ ${esc(t)}</div>`).join("")}
+      </div>` : ""}
+
+      ${s.improvements?.length ? `
+      <div style="margin-bottom:8px">
+        <div style="font-size:11px;font-weight:500;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Покращити</div>
+        ${s.improvements.map(t=>`<div style="font-size:12px;color:var(--text-secondary);padding:2px 0">→ ${esc(t)}</div>`).join("")}
+      </div>` : ""}
+
+      ${s.operator_feedback ? `
+      <div style="background:var(--surface-0);border-left:2px solid var(--border-strong);padding:8px 12px;border-radius:0 4px 4px 0;font-size:12px;color:var(--text-secondary);font-style:italic">
+        "${esc(s.operator_feedback)}"
+      </div>` : ""}
+    </div>
+  `).join("");
+
+  container.innerHTML = dashboard + cards;
 }
 
 // ===== AI STATUS CHECK (через бекенд, не напряму до Anthropic) =====
