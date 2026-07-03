@@ -3,6 +3,11 @@ let token = localStorage.getItem("tz_crm_token") || "";
 let activeConv = null;
 let pollTimer = null;
 
+// Канбан — глобальні змінні оголошені тут, щоб loadKanban() в showApp() не падав з TDZ
+let draggedCard = null;
+let draggedOrderId = null;
+let activeKanbanTab = "conversations";
+
 // ===== LOGIN =====
 const loginScreen = document.getElementById("loginScreen");
 const appScreen = document.getElementById("appScreen");
@@ -463,10 +468,6 @@ function esc(str){ if(!str) return str; return String(str).replace(/[&<>"']/g,ch
 function fmtTime(iso){ try { return new Date(iso).toLocaleString("uk-UA",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}); } catch { return iso; } }
 
 // ===== KANBAN =====
-let draggedCard = null;
-let draggedOrderId = null;
-let activeKanbanTab = "conversations";
-
 document.getElementById("refreshKanban").addEventListener("click", loadKanban);
 document.getElementById("kanbanChannelFilter").addEventListener("change", loadKanban);
 
