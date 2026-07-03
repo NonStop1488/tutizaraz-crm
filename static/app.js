@@ -313,6 +313,12 @@ function renderReports(data){
   if(!data.total){
     container.innerHTML = "";
     empty.hidden = false;
+    empty.innerHTML = `Звітів ще немає.<br><br>
+      <span style="font-size:13px">Щоб отримати звіт:<br>
+      1. Відповідайте клієнту вручну в розділі <b>Повідомлення</b><br>
+      2. Натисніть <b>✓ Завершити</b> в розмові<br>
+      3. AI проаналізує тільки ваші повідомлення (не AI-відповіді)<br>
+      4. Звіт з'явиться тут через кілька секунд</span>`;
     return;
   }
   empty.hidden = true;
@@ -338,14 +344,30 @@ function renderReports(data){
        </div>` : "";
 
   // Мінікрафік балів
-  const sparkMax = Math.max(...data.scores, 10);
   const sparkW = 220, sparkH = 40;
-  const pts = data.scores.map((s,i)=>{
-    const x = data.scores.length<2 ? sparkW/2 : (i/(data.scores.length-1))*sparkW;
-    const y = sparkH - (s/sparkMax)*sparkH;
-    return `${x},${y}`;
-  }).join(" ");
-
+  let sparkSvg;
+  if(data.scores.length === 1){
+    const s = data.scores[0];
+    const y = sparkH - (s / 10) * sparkH;
+    sparkSvg = `<svg width="100%" height="${sparkH}" viewBox="0 0 ${sparkW} ${sparkH}">
+      <circle cx="${sparkW/2}" cy="${y}" r="5" fill="${scoreBg(s)}" stroke="${scoreColor(s)}" stroke-width="2"/>
+      <text x="${sparkW/2}" y="${y - 10}" text-anchor="middle" font-size="11" fill="${scoreColor(s)}" font-family="monospace">${s}/10</text>
+    </svg>`;
+  } else {
+    const pts = data.scores.map((s,i)=>{
+      const x = (i/(data.scores.length-1))*sparkW;
+      const y = sparkH - (s/10)*sparkH;
+      return `${x},${y}`;
+    }).join(" ");
+    sparkSvg = `<svg width="100%" height="${sparkH}" viewBox="0 0 ${sparkW} ${sparkH}" preserveAspectRatio="none">
+      <polyline points="${pts}" fill="none" stroke="#378ADD" stroke-width="2" stroke-linejoin="round"/>
+      ${data.scores.map((s,i)=>{
+        const x = (i/(data.scores.length-1))*sparkW;
+        const y = sparkH - (s/10)*sparkH;
+        return `<circle cx="${x}" cy="${y}" r="3" fill="${scoreBg(s)}" stroke="${scoreColor(s)}" stroke-width="1.5"/>`;
+      }).join("")}
+    </svg>`;
+  }
   const dashboard = `
     <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px">
       <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
@@ -369,16 +391,9 @@ function renderReports(data){
     <div style="display:grid;grid-template-columns:1fr 220px;gap:16px;margin-bottom:20px;align-items:start">
       <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
         <div style="font-size:12px;font-weight:500;color:var(--text-muted);margin-bottom:10px">Динаміка балів</div>
-        <svg width="100%" height="${sparkH}" viewBox="0 0 ${sparkW} ${sparkH}" preserveAspectRatio="none">
-          <polyline points="${pts}" fill="none" stroke="#378ADD" stroke-width="2" stroke-linejoin="round"/>
-          ${data.scores.map((s,i)=>{
-            const x = data.scores.length<2 ? sparkW/2 : (i/(data.scores.length-1))*sparkW;
-            const y = sparkH - (s/sparkMax)*sparkH;
-            return `<circle cx="${x}" cy="${y}" r="3" fill="${scoreBg(s)}" stroke="${scoreColor(s)}" stroke-width="1.5"/>`;
-          }).join("")}
-        </svg>
+        ${sparkSvg}
         <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text-muted);margin-top:4px">
-          <span>Розмова 1</span><span>Остання</span>
+          <span>Розмова 1</span><span>${data.scores.length > 1 ? 'Остання' : ''}</span>
         </div>
       </div>
       <div style="background:var(--surface-1);border-radius:var(--radius);padding:14px">
