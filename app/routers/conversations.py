@@ -342,15 +342,23 @@ def operator_stats(
 async def public_widget_messages(session_id: str, db: Session = Depends(get_db)):
     """
     Публічний ендпоінт для чат-віджета сайту.
-    Повертає тільки реальні повідомлення (клієнт + оператор + AI).
-    Системні нотатки CRM ([Система]...) клієнту не показуємо.
+    Подвійний фільтр:
+    1. sender != "system" — нові системні повідомлення (після міграції)
+    2. body NOT LIKE "[Система]%" — старі системні з NULL sender (до міграції)
     """
+    from sqlalchemy import or_
     rows = (
         db.query(models.Message)
         .filter(
             models.Message.channel == "website-chat",
             models.Message.external_id == session_id,
-            models.Message.sender != "system",   # ховаємо системні нотатки
+            # NULL-safe: виключаємо sender="system", решта (включно з NULL) проходить
+            or_(
+                models.Message.sender != "system",
+                models.Message.sender.is_(None),
+            ),
+            # Також виключаємо по тексту — захист для старих повідомлень
+            ~models.Message.body.like("[Система]%"),
         )
         .order_by(models.Message.created_at.asc())
         .all()
