@@ -340,9 +340,18 @@ def operator_stats(
 
 @router.get("/public/website-chat/{session_id}/messages")
 async def public_widget_messages(session_id: str, db: Session = Depends(get_db)):
+    """
+    Публічний ендпоінт для чат-віджета сайту.
+    Повертає тільки реальні повідомлення (клієнт + оператор + AI).
+    Системні нотатки CRM ([Система]...) клієнту не показуємо.
+    """
     rows = (
         db.query(models.Message)
-        .filter(models.Message.channel == "website-chat", models.Message.external_id == session_id)
+        .filter(
+            models.Message.channel == "website-chat",
+            models.Message.external_id == session_id,
+            models.Message.sender != "system",   # ховаємо системні нотатки
+        )
         .order_by(models.Message.created_at.asc())
         .all()
     )
