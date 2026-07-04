@@ -35,6 +35,10 @@
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
         Публікації
       </button>
+      <button class="nav-item" data-section="customers">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        Клієнти
+      </button>
       <button class="nav-item" data-section="kanban">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="18" rx="1"/><rect x="14" y="3" width="7" height="11" rx="1"/></svg>
         Канбан
@@ -175,6 +179,31 @@
           <div class="channel-card-head"><span class="channel-name">Телефонія</span><span class="channel-badge pending">Налаштовується</span></div>
           <p class="channel-desc">Zadarma або інший SIP-провайдер. Дзвінки потрапляють у CRM автоматично.</p>
           <p class="channel-tip">Webhook URL: tutizaraz-crm.onrender.com/webhooks/telephony</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- CLIENTS -->
+    <section id="customersSection" class="section" hidden>
+      <div class="panel-header" style="padding:12px 24px">
+        <span class="panel-title">Клієнти</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" id="customerSearch" placeholder="Пошук по імені або телефону..." style="padding:7px 12px;border-radius:8px;border:2px solid var(--line);font-size:13px;width:260px;">
+          <button id="refreshCustomers" class="icon-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-.26-3.53"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="customers-layout">
+        <div class="customers-list-panel">
+          <ul id="customersList"></ul>
+          <p id="customersEmpty" class="empty-state" hidden>Клієнтів ще немає. Вони з'являться автоматично після першого замовлення або повідомлення.</p>
+        </div>
+        <div class="customer-profile" id="customerProfile">
+          <div class="thread-placeholder">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="width:48px;height:48px;opacity:.3"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+            <p>Оберіть клієнта зі списку</p>
+          </div>
         </div>
       </div>
     </section>

@@ -63,6 +63,7 @@ const SECTION_LOADERS = {
   publish: () => loadPublications(),
   reports: () => loadReports(),
   kanban: () => loadKanban(),
+  customers: () => loadCustomers(),
   settings: () => checkAiStatus(),
 };
 
@@ -641,3 +642,170 @@ async function onDropOrder(e, newStatus){
 document.querySelectorAll("#kanbanConvBoard .kanban-cards").forEach(col => {
   col.addEventListener("dragleave", e => { if(!col.contains(e.relatedTarget)) col.classList.remove("drag-over"); });
 });
+
+// ===== CUSTOMERS =====
+document.getElementById("refreshCustomers").addEventListener("click", () => loadCustomers());
+let customerSearchTimer = null;
+document.getElementById("customerSearch").addEventListener("input", e => {
+  clearTimeout(customerSearchTimer);
+  customerSearchTimer = setTimeout(() => loadCustomers(e.target.value.trim()), 300);
+});
+
+async function loadCustomers(q = ""){
+  const url = q ? `/api/customers?q=${encodeURIComponent(q)}` : "/api/customers";
+  const res = await apiFetch(url);
+  if(!res.ok) return;
+  const customers = await res.json();
+  renderCustomerList(customers);
+}
+
+function initials(name){
+  if(!name || name === "Без імені") return "?";
+  return name.split(" ").map(w=>w[0]).join("").toUpperCase().slice(0,2);
+}
+
+function renderCustomerList(customers){
+  const list = document.getElementById("customersList");
+  const empty = document.getElementById("customersEmpty");
+  if(!customers.length){ list.innerHTML=""; empty.hidden=false; return; }
+  empty.hidden = true;
+  list.innerHTML = customers.map(c => `
+    <li class="customer-item" data-id="${c.id}">
+      <div class="customer-avatar">${initials(c.name)}</div>
+      <div class="customer-info">
+        <div class="customer-name">${esc(c.name)}</div>
+        <div class="customer-phone">${esc(c.phone)||"—"}</div>
+        <div class="customer-stats-mini">
+          <span class="customer-stat-mini">${c.total_orders} замовл.</span>
+          <span class="customer-stat-mini">·</span>
+          <span class="customer-stat-mini">${c.total_spent} ₴</span>
+          ${c.channels.map(ch=>`<span class="channel-pill-small">${CH_LABELS[ch]||ch}</span>`).join("")}
+        </div>
+      </div>
+    </li>
+  `).join("");
+  list.querySelectorAll(".customer-item").forEach(el => {
+    el.addEventListener("click", () => {
+      list.querySelectorAll(".customer-item").forEach(i=>i.classList.remove("active"));
+      el.classList.add("active");
+      openCustomer(parseInt(el.dataset.id));
+    });
+  });
+}
+
+let notesSaveTimer = null;
+
+async function openCustomer(id){
+  const res = await apiFetch(`/api/customers/${id}`);
+  if(!res.ok) return;
+  const c = await res.json();
+  renderCustomerProfile(c);
+}
+
+function renderCustomerProfile(c){
+  const panel = document.getElementById("customerProfile");
+  const firstDate = c.first_order_at ? fmtTime(c.first_order_at) : "—";
+  const lastDate = c.last_order_at ? fmtTime(c.last_order_at) : "—";
+
+  panel.innerHTML = `
+    <div class="profile-header">
+      <div class="profile-avatar">${initials(c.name)}</div>
+      <div>
+        <div class="profile-name">${esc(c.name)}</div>
+        <div class="profile-phone">${esc(c.phone)||"Телефон не вказано"}</div>
+        <div class="profile-channels">
+          ${c.channels.map(ch=>`<span class="channel-pill-small">${ch.label}</span>`).join("")}
+        </div>
+      </div>
+    </div>
+
+    <div class="profile-stats">
+      <div class="profile-stat">
+        <div class="profile-stat-n">${c.total_orders}</div>
+        <div class="profile-stat-l">Замовлень</div>
+      </div>
+      <div class="profile-stat">
+        <div class="profile-stat-n">${c.total_spent} ₴</div>
+        <div class="profile-stat-l">Витрачено</div>
+      </div>
+      <div class="profile-stat">
+        <div class="profile-stat-n">${c.avg_check} ₴</div>
+        <div class="profile-stat-l">Середній чек</div>
+      </div>
+    </div>
+
+    <div class="profile-notes">
+      <label>Нотатки про клієнта</label>
+      <textarea id="notesField" placeholder="Наприклад: любить без цибулі, алергія на горіхи...">${esc(c.notes||"")}</textarea>
+      <div class="notes-saved" id="notesSaved" hidden>Збережено ✓</div>
+    </div>
+
+    <div class="profile-history">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <span style="font-size:12px;color:rgba(34,27,20,.5)">Перше: ${firstDate} · Останнє: ${lastDate}</span>
+      </div>
+      <div class="profile-history-tabs">
+        <button class="history-tab active" data-htab="orders">Замовлення (${c.total_orders})</button>
+        <button class="history-tab" data-htab="convs">Розмови (${c.conversations.length})</button>
+      </div>
+      <div id="historyContent">${renderOrdersHistory(c.orders)}</div>
+    </div>
+  `;
+
+  // Авто-збереження нотаток
+  document.getElementById("notesField").addEventListener("input", () => {
+    clearTimeout(notesSaveTimer);
+    notesSaveTimer = setTimeout(async () => {
+      const text = document.getElementById("notesField").value;
+      const r = await apiFetch(`/api/customers/${c.id}/notes`, "PATCH", {notes: text});
+      if(r.ok){
+        const s = document.getElementById("notesSaved");
+        s.hidden = false;
+        setTimeout(()=>{ if(s) s.hidden=true; }, 2000);
+      }
+    }, 800);
+  });
+
+  // Вкладки замовлення/розмови
+  panel.querySelectorAll(".history-tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+      panel.querySelectorAll(".history-tab").forEach(t=>t.classList.remove("active"));
+      tab.classList.add("active");
+      const content = document.getElementById("historyContent");
+      if(tab.dataset.htab === "orders") content.innerHTML = renderOrdersHistory(c.orders);
+      else content.innerHTML = renderConvsHistory(c.conversations);
+    });
+  });
+}
+
+function renderOrdersHistory(orders){
+  if(!orders.length) return '<p style="font-size:13px;color:rgba(34,27,20,.5);padding:8px 0">Замовлень ще немає</p>';
+  return `<div class="history-list">${orders.map(o => `
+    <div class="history-order">
+      <div class="history-order-head">
+        <span class="history-order-id">#${o.id}</span>
+        <span class="status-pill ${o.status==="Виконана"?"pill-done":"pill-ai"}">${esc(o.status)}</span>
+        <span style="font-size:12px;font-family:var(--mono);font-weight:700">${o.total} ₴</span>
+      </div>
+      <div class="history-order-items">${(o.items||[]).map(i=>`${esc(i.name)} ×${i.qty}`).join(", ")||"—"}</div>
+      ${o.address ? `<div style="font-size:11px;color:rgba(34,27,20,.5);margin-top:4px">📍 ${esc(o.address)}</div>` : ""}
+      <div style="font-size:11px;color:rgba(34,27,20,.45);margin-top:4px">${fmtTime(o.created_at)}</div>
+    </div>
+  `).join("")}</div>`;
+}
+
+function renderConvsHistory(convs){
+  if(!convs.length) return '<p style="font-size:13px;color:rgba(34,27,20,.5);padding:8px 0">Розмов ще немає</p>';
+  return `<div class="history-list">${convs.map(cv => `
+    <div class="history-conv" onclick="document.querySelector('[data-section=inbox]').click();openConv('${cv.channel}','${cv.external_id}')">
+      <div>
+        <div style="font-size:13px;font-weight:600">${esc(cv.channel_label)}</div>
+        <div style="font-size:12px;color:rgba(34,27,20,.55)">${fmtTime(cv.updated_at)}</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center">
+        ${STATUS_PILLS[cv.status]||""}
+        ${cv.quality_score ? `<span class="status-pill" style="background:#f3e5f5;color:#4a148c">★${cv.quality_score}</span>` : ""}
+      </div>
+    </div>
+  `).join("")}</div>`;
+}

@@ -152,10 +152,14 @@ def is_first_message(db: Session, channel: str, external_id: str) -> bool:
 
 @router.post("/webhooks/website-order")
 async def website_order(payload: schemas.WebsiteOrderIn, db: Session = Depends(get_db)):
-    """
-    Приймає заявку з форми сайту (script.js -> CONFIG.WEBHOOK_URL).
-    Це структуроване замовлення (товари, сума) — лишається в таблиці "Заявки".
-    """
+    from app.customers_utils import get_or_create_customer
+    get_or_create_customer(
+        db,
+        name=payload.customer.name,
+        phone=payload.customer.phone,
+        channel="website",
+        external_id=payload.customer.phone or payload.customer.name,
+    )
     order = models.Order(
         source=payload.source or "website",
         status="new",
@@ -181,6 +185,8 @@ async def website_chat(payload: schemas.WebsiteChatIn, db: Session = Depends(get
         customer_name=payload.name or "Гість із сайту",
         direction="in", body=payload.message, raw_payload=payload.model_dump(),
     )
+    from app.customers_utils import get_or_create_customer
+    get_or_create_customer(db, name=payload.name, channel="website-chat", external_id=payload.session_id)
     conv = db.query(models.Conversation).filter(
         models.Conversation.channel == "website-chat",
         models.Conversation.external_id == payload.session_id
@@ -236,6 +242,9 @@ async def telegram_webhook(request: Request, db: Session = Depends(get_db)):
 
     save_message(db, channel="telegram", external_id=str(chat_id), customer_name=full_name,
                  direction="in", body=text, raw_payload=body)
+
+    from app.customers_utils import get_or_create_customer
+    get_or_create_customer(db, name=full_name, channel="telegram", external_id=str(chat_id))
 
     # Ініціалізуємо/оновлюємо стан розмови (без циклічного імпорту)
     conv = db.query(models.Conversation).filter(

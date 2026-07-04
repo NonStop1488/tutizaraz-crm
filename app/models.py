@@ -75,3 +75,22 @@ class Publication(Base):
     results = Column(JSON, nullable=True)     # { channel: { ok, error } }
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
+
+
+class Customer(Base):
+    """
+    Профіль клієнта. Збирається автоматично з замовлень і повідомлень.
+    Один клієнт може мати кілька каналів зв'язку (Telegram, сайт тощо).
+    """
+    __tablename__ = "customers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=True)
+    phone = Column(String, nullable=True, index=True)
+    notes = Column(Text, nullable=True)
+
+    # { "telegram": "chat_id", "website-chat": "session_id", ... }
+    external_ids = Column(JSON, default=dict)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
