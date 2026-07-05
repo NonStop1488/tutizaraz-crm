@@ -1,5 +1,8 @@
 import json
+from collections import Counter
+from datetime import datetime, timedelta
 from typing import List, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import func
@@ -8,8 +11,11 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..ai_agent import run_quality_check
 from ..auth import require_auth
+from ..customers_utils import _aware_utc, compute_conversion_stats
 from ..database import get_db
 from .webhooks import save_message, send_channel_reply
+
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
 
 router = APIRouter()
 
@@ -40,23 +46,21 @@ def list_conversations(
     db: Session = Depends(get_db),
     _auth: bool = Depends(require_auth),
 ):
-    last_at_subq = (
+    # Групуємо по max(id), а не max(created_at): дві репліки в одній секунді
+    # (типово вхідне + системна нотатка одразу після) мають однаковий created_at
+    # при секундній точності SQLite, що дублює рядок при групуванні по часу.
+    last_id_subq = (
         db.query(
             models.Message.channel,
             models.Message.external_id,
-            func.max(models.Message.created_at).label("last_at"),
+            func.max(models.Message.id).label("last_id"),
         )
         .group_by(models.Message.channel, models.Message.external_id)
         .subquery()
     )
     rows = (
         db.query(models.Message)
-        .join(
-            last_at_subq,
-            (models.Message.channel == last_at_subq.c.channel)
-            & (models.Message.external_id == last_at_subq.c.external_id)
-            & (models.Message.created_at == last_at_subq.c.last_at),
-        )
+        .join(last_id_subq, models.Message.id == last_id_subq.c.last_id)
         .order_by(models.Message.created_at.desc())
         .all()
     )
@@ -73,6 +77,7 @@ def list_conversations(
         )
         conv_status = conv.status if conv else "ai"
         conv_score = conv.quality_score if conv else None
+        conv_assigned = conv.assigned_to if conv else None
         if status and conv_status != status:
             continue
         result.append(schemas.ConversationOut(
@@ -84,6 +89,7 @@ def list_conversations(
             unread=(m.direction == "in"),
             status=conv_status,
             quality_score=conv_score,
+            assigned_to=conv_assigned,
         ))
     return result
 
@@ -120,7 +126,7 @@ async def reply_to_conversation(
     channel: str, external_id: str,
     data: schemas.ReplyIn,
     db: Session = Depends(get_db),
-    _auth: bool = Depends(require_auth),
+    operator: models.Operator = Depends(require_auth),
 ):
     ok = await send_channel_reply(channel, external_id, data.text)
     if not ok and channel != "website-chat":
@@ -135,7 +141,12 @@ async def reply_to_conversation(
     customer_name = existing.customer_name if existing else None
     msg = save_message(db, channel=channel, external_id=external_id,
                        customer_name=customer_name, direction="out",
-                       body=data.text, sender="human")
+                       body=data.text, sender="human", operator_name=operator.name)
+
+    conv = get_or_create_conv(db, channel, external_id, customer_name)
+    conv.assigned_to = operator.name
+    db.commit()
+
     return msg
 
 
@@ -145,18 +156,19 @@ async def escalate_conversation(
     data: schemas.EscalateIn,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    _auth: bool = Depends(require_auth),
+    operator: models.Operator = Depends(require_auth),
 ):
     conv = get_or_create_conv(db, channel, external_id)
     prev_status = conv.status
     conv.status = data.to
     if data.to in ("human", "sales"):
         conv.ai_enabled = False
+        conv.assigned_to = operator.name
     db.commit()
 
     note_text = {
-        "human": "Розмову передано людині-оператору.",
-        "sales": "Розмову передано у відділ продажів.",
+        "human": f"Розмову передано людині-оператору ({operator.name}).",
+        "sales": f"Розмову передано у відділ продажів ({operator.name}).",
         "done": "Розмову завершено.",
     }.get(data.to, f"Статус змінено на {data.to}.")
     if data.note:
@@ -220,6 +232,7 @@ def list_quality_reports(
             "channel": c.channel,
             "external_id": c.external_id,
             "customer_name": c.customer_name,
+            "operator_name": c.assigned_to,
             "score": c.quality_score,
             "updated_at": c.updated_at.isoformat() if c.updated_at else None,
             "summary": report.get("summary", ""),
@@ -288,6 +301,7 @@ def operator_stats(
             "channel": c.channel,
             "external_id": c.external_id,
             "customer_name": c.customer_name,
+            "operator_name": c.assigned_to,
             "score": score,
             "trend": trend,
             "prev_avg": round(prev_avg, 1) if prev_avg else None,
@@ -335,6 +349,82 @@ def operator_stats(
         "top_improvements": top_improvements,
         "scores": scores,
         "stats": stats,
+    }
+
+
+@router.get("/api/reports/operators")
+def operators_summary(
+    db: Session = Depends(get_db),
+    _auth: bool = Depends(require_auth),
+):
+    """Зведення по кожному оператору: скільки розмов обробив і з яким середнім балом."""
+    convs = (
+        db.query(models.Conversation)
+        .filter(
+            models.Conversation.quality_report.isnot(None),
+            models.Conversation.quality_score.isnot(None),
+            models.Conversation.assigned_to.isnot(None),
+        )
+        .all()
+    )
+
+    by_operator: dict = {}
+    for c in convs:
+        entry = by_operator.setdefault(c.assigned_to, {"operator_name": c.assigned_to, "scores": []})
+        entry["scores"].append(c.quality_score)
+
+    result = []
+    for entry in by_operator.values():
+        scores = entry["scores"]
+        result.append({
+            "operator_name": entry["operator_name"],
+            "conversations": len(scores),
+            "avg_score": round(sum(scores) / len(scores), 1),
+        })
+    result.sort(key=lambda r: r["avg_score"], reverse=True)
+    return result
+
+
+@router.get("/api/reports/dashboard")
+def dashboard(
+    db: Session = Depends(get_db),
+    _auth: bool = Depends(require_auth),
+):
+    """Виручка/чек/пікові години за Київським часом + конверсія розмов у замовлення."""
+    now_kyiv = datetime.now(KYIV_TZ)
+    today_start = now_kyiv.replace(hour=0, minute=0, second=0, microsecond=0)
+    week_start = today_start - timedelta(days=today_start.weekday())
+    month_start = today_start.replace(day=1)
+
+    def revenue_and_count(since_kyiv):
+        since_utc = since_kyiv.astimezone(ZoneInfo("UTC"))
+        orders = db.query(models.Order).filter(
+            models.Order.created_at >= since_utc,
+            models.Order.status != "cancelled",
+        ).all()
+        return round(sum(o.total or 0 for o in orders), 2), len(orders)
+
+    revenue_today, orders_today = revenue_and_count(today_start)
+    revenue_week, orders_week = revenue_and_count(week_start)
+    revenue_month, orders_month = revenue_and_count(month_start)
+    avg_check_month = round(revenue_month / orders_month, 2) if orders_month else 0
+
+    # Пікові години — розподіл замовлень по годині доби (Kyiv-час) за останні 30 днів
+    since_30d = (today_start - timedelta(days=30)).astimezone(ZoneInfo("UTC"))
+    recent = db.query(models.Order.created_at).filter(
+        models.Order.created_at >= since_30d,
+        models.Order.status != "cancelled",
+    ).all()
+    hour_counts = Counter(_aware_utc(row[0]).astimezone(KYIV_TZ).hour for row in recent)
+    peak_hours = [{"hour": h, "count": hour_counts.get(h, 0)} for h in range(24)]
+
+    return {
+        "revenue_today": revenue_today, "orders_today": orders_today,
+        "revenue_week": revenue_week, "orders_week": orders_week,
+        "revenue_month": revenue_month, "orders_month": orders_month,
+        "avg_check_month": avg_check_month,
+        "peak_hours": peak_hours,
+        "conversion": compute_conversion_stats(db),
     }
 
 

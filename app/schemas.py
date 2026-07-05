@@ -41,6 +41,7 @@ class MessageOut(BaseModel):
     customer_name: Optional[str] = None
     direction: str
     sender: Optional[str] = "bot"
+    operator_name: Optional[str] = None
     body: str
     created_at: datetime
 
@@ -57,6 +58,7 @@ class ConversationOut(BaseModel):
     unread: bool
     status: Optional[str] = "ai"
     quality_score: Optional[int] = None
+    assigned_to: Optional[str] = None
 
 
 class ConversationStateOut(BaseModel):
@@ -106,11 +108,60 @@ class PublicationOut(BaseModel):
 
 
 class LoginIn(BaseModel):
+    login: str
     password: str
 
 
 class LoginOut(BaseModel):
     token: str
+    operator_name: str
+
+
+class OperatorIn(BaseModel):
+    name: str
+    login: str
+    password: str
+
+
+class OperatorUpdateIn(BaseModel):
+    name: Optional[str] = None
+    password: Optional[str] = None
+    active: Optional[bool] = None
+
+
+class OperatorOut(BaseModel):
+    id: int
+    name: str
+    login: str
+    active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class KnowledgeIn(BaseModel):
+    title: str
+    content: str
+    active: Optional[bool] = True
+
+
+class KnowledgeUpdateIn(BaseModel):
+    title: Optional[str] = None
+    content: Optional[str] = None
+    active: Optional[bool] = None
+
+
+class KnowledgeOut(BaseModel):
+    id: int
+    title: str
+    content: str
+    active: bool
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
 
 
 class OrderOut(BaseModel):

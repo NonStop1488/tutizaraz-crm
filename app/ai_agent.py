@@ -77,9 +77,31 @@ AI_QUALITY_SYSTEM = """Ти — AI-контролер якості служби 
 }"""
 
 
+def build_system_prompt(db) -> str:
+    """Додає до базового промпту актуальні записи з бази знань (акції, нові страви,
+    умови), які команда керує через CRM без правок коду."""
+    from app.models import KnowledgeEntry
+    entries = (
+        db.query(KnowledgeEntry)
+        .filter(KnowledgeEntry.active.is_(True))
+        .order_by(KnowledgeEntry.created_at.desc())
+        .all()
+    )
+    if not entries:
+        return AI_OPERATOR_SYSTEM
+    extra = "\n".join(f"- {e.title}: {e.content}" for e in entries)
+    return (
+        f"{AI_OPERATOR_SYSTEM}\n\n"
+        f"Додаткова актуальна інформація (керується командою через CRM, "
+        f"має пріоритет над базовими даними вище):\n{extra}"
+    )
+
+
 async def ai_respond(db, channel: str, external_id: str, customer_name: Optional[str], incoming_text: str) -> dict:
     if _PROVIDER == "none":
         return {"can_answer": False, "response": "", "reason": "Не задано API ключ (GROQ_API_KEY або ANTHROPIC_API_KEY)"}
+
+    system_prompt = build_system_prompt(db)
 
     from app.models import Message
     history = (
@@ -99,9 +121,9 @@ async def ai_respond(db, channel: str, external_id: str, customer_name: Optional
 
     try:
         if _PROVIDER == "anthropic":
-            return await _call_anthropic(messages_payload, AI_OPERATOR_SYSTEM, 500)
+            return await _call_anthropic(messages_payload, system_prompt, 500)
         else:
-            return await _call_groq(messages_payload, AI_OPERATOR_SYSTEM, 500)
+            return await _call_groq(messages_payload, system_prompt, 500)
     except Exception as e:
         return {"can_answer": False, "response": "", "reason": str(e)}
 

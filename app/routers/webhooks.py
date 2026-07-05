@@ -119,13 +119,15 @@ async def send_channel_reply(channel: str, external_id: str, text: str) -> bool:
 
 
 def save_message(db: Session, channel: str, external_id: str, customer_name: str | None,
-                  direction: str, body: str, sender: str = "bot", raw_payload: dict | None = None) -> models.Message:
+                  direction: str, body: str, sender: str = "bot", raw_payload: dict | None = None,
+                  operator_name: str | None = None) -> models.Message:
     msg = models.Message(
         channel=channel,
         external_id=external_id,
         customer_name=customer_name,
         direction=direction,
         sender=sender,
+        operator_name=operator_name,
         body=body,
         raw_payload=raw_payload,
     )

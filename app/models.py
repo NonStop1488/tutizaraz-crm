@@ -31,6 +31,7 @@ class Message(Base):
     customer_name = Column(String, nullable=True)
     direction = Column(String)  # "in" / "out"
     sender = Column(String, default="bot")  # "customer" / "bot" / "ai" / "human" / "sales"
+    operator_name = Column(String, nullable=True)  # хто з операторів написав (sender="human")
     body = Column(Text)
     raw_payload = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -92,5 +93,29 @@ class Customer(Base):
     # { "telegram": "chat_id", "website-chat": "session_id", ... }
     external_ids = Column(JSON, default=dict)
 
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class Operator(Base):
+    """Оператор CRM. Проста таблиця без ролей — усі оператори рівноправні."""
+    __tablename__ = "operators"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String)
+    login = Column(String, unique=True, index=True)
+    password_hash = Column(String)
+    active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class KnowledgeEntry(Base):
+    """Запис бази знань AI — акції, нові страви, умови. Додається до системного промпту."""
+    __tablename__ = "knowledge_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String)
+    content = Column(Text)
+    active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

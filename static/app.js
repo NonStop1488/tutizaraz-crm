@@ -8,6 +8,11 @@ let draggedCard = null;
 let draggedOrderId = null;
 let activeKanbanTab = "conversations";
 
+// ===== NOTIFICATIONS state =====
+let notifMuted = localStorage.getItem("tz_notif_muted") === "1";
+let lastSeenMsgAt = null;   // ISO-час останнього побаченого вхідного повідомлення
+let lastSeenOrderIds = null; // Set відомих id заявок зі статусом "new"
+
 // ===== LOGIN =====
 const loginScreen = document.getElementById("loginScreen");
 const appScreen = document.getElementById("appScreen");
@@ -16,27 +21,37 @@ if(token) showApp(); else showLogin();
 
 document.getElementById("loginForm").addEventListener("submit", async e => {
   e.preventDefault();
+  const login = document.getElementById("loginLogin").value.trim();
   const pwd = document.getElementById("loginPassword").value;
   const errEl = document.getElementById("loginError");
   errEl.textContent = "";
   try {
-    const res = await apiFetch("/api/login", "POST", {password: pwd}, false);
+    const res = await apiFetch("/api/login", "POST", {login, password: pwd}, false);
     if(!res.ok) throw new Error("bad");
     const d = await res.json();
     token = d.token;
     localStorage.setItem("tz_crm_token", token);
+    localStorage.setItem("tz_crm_operator_name", d.operator_name || "");
     showApp();
-  } catch { errEl.textContent = "Невірний пароль"; }
+  } catch { errEl.textContent = "Невірний логін або пароль"; }
 });
 
 document.getElementById("logoutBtn").addEventListener("click", () => {
-  localStorage.removeItem("tz_crm_token"); token = ""; showLogin();
+  localStorage.removeItem("tz_crm_token");
+  localStorage.removeItem("tz_crm_operator_name");
+  token = ""; showLogin();
 });
 
 function showApp(){
   loginScreen.hidden = true;
   appScreen.hidden = false;
+  const opName = localStorage.getItem("tz_crm_operator_name");
+  document.getElementById("sidebarOperator").textContent = opName ? `Ви: ${opName}` : "";
+  if("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+  updateMuteBtn();
+  loadDashboard();
   loadInbox();
+  checkNewOrders();
   loadOrders();
   loadPublications();
   loadReports();
@@ -58,13 +73,14 @@ async function apiFetch(path, method = "GET", body = null, auth = true){
 
 // ===== SIDEBAR NAV =====
 const SECTION_LOADERS = {
+  dashboard: () => loadDashboard(),
   inbox: () => loadInbox(),
   orders: () => loadOrders(),
   publish: () => loadPublications(),
   reports: () => loadReports(),
   kanban: () => loadKanban(),
   customers: () => loadCustomers(),
-  settings: () => checkAiStatus(),
+  settings: () => { checkAiStatus(); loadOperators(); loadKnowledge(); },
 };
 
 document.querySelectorAll(".nav-item[data-section]").forEach(btn => {
@@ -101,7 +117,78 @@ async function loadInbox(){
   const badge = document.getElementById("inboxBadge");
   badge.hidden = unread === 0;
   badge.textContent = unread;
+  checkNewMessages(convs);
 }
+
+// ===== NOTIFICATIONS =====
+function checkNewMessages(convs){
+  const unreadConvs = convs.filter(c => c.unread);
+  const newestAt = unreadConvs.reduce((max, c) => !max || c.last_at > max ? c.last_at : max, null);
+  if(lastSeenMsgAt === null){ lastSeenMsgAt = newestAt || ""; return; } // перше завантаження — без сповіщень
+  const fresh = unreadConvs.filter(c => c.last_at > lastSeenMsgAt);
+  if(fresh.length){
+    const c = fresh[0];
+    notify(`Нове повідомлення: ${c.customer_name || "Клієнт"}`, c.last_message, () => {
+      document.querySelector('[data-section="inbox"]').click();
+      openConv(c.channel, c.external_id);
+    });
+  }
+  if(newestAt && newestAt > lastSeenMsgAt) lastSeenMsgAt = newestAt;
+}
+
+async function checkNewOrders(){
+  const res = await apiFetch("/api/orders?status=new");
+  if(!res.ok) return;
+  const orders = await res.json();
+  const badge = document.getElementById("ordersBadge");
+  badge.hidden = orders.length === 0;
+  badge.textContent = orders.length;
+
+  const ids = new Set(orders.map(o => o.id));
+  if(lastSeenOrderIds === null){ lastSeenOrderIds = ids; return; } // перше завантаження — без сповіщень
+  const fresh = orders.filter(o => !lastSeenOrderIds.has(o.id));
+  if(fresh.length){
+    const o = fresh[0];
+    notify(`Нова заявка №${o.id}`, `${o.name || "Без імені"} · ${o.total} ₴`, () => {
+      document.querySelector('[data-section="orders"]').click();
+    });
+  }
+  lastSeenOrderIds = ids;
+}
+
+function notify(title, body, onClick){
+  if(notifMuted) return;
+  playNotifSound();
+  if("Notification" in window && Notification.permission === "granted"){
+    const n = new Notification(title, {body});
+    n.onclick = () => { window.focus(); onClick && onClick(); n.close(); };
+  }
+}
+
+function playNotifSound(){
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.type = "sine"; osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+    osc.start(); osc.stop(ctx.currentTime + 0.35);
+  } catch {}
+}
+
+function updateMuteBtn(){
+  const btn = document.getElementById("muteToggle");
+  btn.classList.toggle("muted", notifMuted);
+  btn.title = notifMuted ? "Звук вимкнено (натисніть щоб увімкнути)" : "Звук увімкнено (натисніть щоб вимкнути)";
+}
+
+document.getElementById("muteToggle").addEventListener("click", () => {
+  notifMuted = !notifMuted;
+  localStorage.setItem("tz_notif_muted", notifMuted ? "1" : "0");
+  updateMuteBtn();
+});
 
 function renderConvList(convs){
   const list = document.getElementById("convList");
@@ -119,6 +206,7 @@ function renderConvList(convs){
       <div class="conv-meta">
         <span class="conv-time">${fmtTime(c.last_at)}</span>
         <span class="channel-pill-small">${CH_LABELS[c.channel]||c.channel}</span>
+        ${c.assigned_to ? `<span class="channel-pill-small">👤 ${esc(c.assigned_to)}</span>` : ""}
         ${c.quality_score ? `<span class="status-pill" style="background:#f3e5f5;color:#4a148c">★${c.quality_score}</span>` : ""}
       </div>
     </li>`;
@@ -187,7 +275,7 @@ function renderThread(messages, state){
 function bubbleHtml(m){
   if(m.sender === "system") return `<div class="bubble bubble-out-system">${esc(m.body)}<span class="bubble-time">${fmtTime(m.created_at)}</span></div>`;
   const dirClass = m.direction === "in" ? "bubble-in" : (m.sender === "ai" ? "bubble-out-ai" : "bubble-out-human");
-  const senderLabel = m.direction === "out" ? (m.sender === "ai" ? "AI оператор" : m.sender === "human" ? "Оператор" : "Бот") : "";
+  const senderLabel = m.direction === "out" ? (m.sender === "ai" ? "AI оператор" : m.sender === "human" ? (m.operator_name || "Оператор") : "Бот") : "";
   return `<div class="bubble ${dirClass}">
     ${senderLabel ? `<div class="bubble-sender">${senderLabel}</div>` : ""}
     ${esc(m.body)}
@@ -411,7 +499,7 @@ function renderReports(data){
         <div style="width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:500;background:${scoreBg(s.score)};color:${scoreColor(s.score)};flex-shrink:0">${s.score}</div>
         <div style="flex:1">
           <div style="font-size:14px;font-weight:500;color:var(--text-primary)">${esc(s.customer_name)||"Без імені"} · <span style="font-family:var(--font-mono);font-size:12px;color:var(--text-muted)">${CH_LABELS[s.channel]||s.channel}</span></div>
-          <div style="font-size:12px;color:var(--text-muted)">${fmtTime(s.updated_at)} · ${s.message_count} повідомл. оператора</div>
+          <div style="font-size:12px;color:var(--text-muted)">${fmtTime(s.updated_at)} · ${s.message_count} повідомл.${s.operator_name ? ` · оператор ${esc(s.operator_name)}` : ""}</div>
         </div>
         <div style="text-align:right;flex-shrink:0">
           ${s.trend !== "first" ? `
@@ -467,11 +555,225 @@ async function checkAiStatus(){
   }
 }
 
+// ===== DASHBOARD =====
+document.getElementById("refreshDashboard").addEventListener("click", loadDashboard);
+
+async function loadDashboard(){
+  const res = await apiFetch("/api/reports/dashboard");
+  if(!res.ok) return;
+  const d = await res.json();
+  renderDashboard(d);
+}
+
+function statCard(value, label){
+  return `<div style="background:var(--kraft);border-radius:var(--radius);padding:16px">
+    <div style="font-size:24px;font-weight:700;font-family:var(--mono)">${value}</div>
+    <div style="font-size:12px;color:rgba(34,27,20,.6);margin-top:4px">${label}</div>
+  </div>`;
+}
+
+function renderDashboard(d){
+  const el = document.getElementById("dashboardContent");
+  const c = d.conversion;
+
+  const maxCount = Math.max(1, ...d.peak_hours.map(h => h.count));
+  const barsW = 640, barsH = 90, barW = barsW / 24 - 3;
+  const bars = d.peak_hours.map((h, i) => {
+    const barH = (h.count / maxCount) * (barsH - 16);
+    const x = i * (barsW / 24) + 1.5;
+    const y = barsH - barH;
+    return `<rect x="${x}" y="${y}" width="${barW}" height="${barH || 1}" rx="2" fill="var(--rust)"/>
+      ${h.count ? `<text x="${x + barW/2}" y="${y - 4}" text-anchor="middle" font-size="9" fill="var(--ink)" font-family="monospace">${h.count}</text>` : ""}`;
+  }).join("");
+  const hourLabels = [0,6,12,18].map(h => `<span>${String(h).padStart(2,"0")}:00</span>`).join("");
+
+  el.innerHTML = `
+    <div style="font-size:12px;font-weight:600;color:rgba(34,27,20,.5);text-transform:uppercase;letter-spacing:.05em;margin:16px 0 8px">Виручка</div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">
+      ${statCard(d.revenue_today + " ₴", `Сьогодні · ${d.orders_today} замовл.`)}
+      ${statCard(d.revenue_week + " ₴", `Цей тиждень · ${d.orders_week} замовл.`)}
+      ${statCard(d.revenue_month + " ₴", `Цей місяць · ${d.orders_month} замовл.`)}
+    </div>
+
+    <div style="font-size:12px;font-weight:600;color:rgba(34,27,20,.5);text-transform:uppercase;letter-spacing:.05em;margin:20px 0 8px">Ключові показники</div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">
+      ${statCard(d.avg_check_month + " ₴", "Середній чек (місяць)")}
+      ${statCard(c.rate_pct + "%", `Конверсія розмов у замовлення (${c.converted}/${c.total})`)}
+      ${statCard(c.total ? (c.ai_only_rate_pct + "% / " + c.escalated_rate_pct + "%") : "—", "Конверсія: AI сам / передано людині")}
+    </div>
+
+    <div style="font-size:12px;font-weight:600;color:rgba(34,27,20,.5);text-transform:uppercase;letter-spacing:.05em;margin:20px 0 8px">Пікові години (останні 30 днів)</div>
+    <div style="background:var(--kraft);border-radius:var(--radius);padding:16px">
+      <svg width="100%" height="${barsH}" viewBox="0 0 ${barsW} ${barsH}" preserveAspectRatio="none">${bars}</svg>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:rgba(34,27,20,.5);font-family:var(--mono);margin-top:4px">${hourLabels}</div>
+    </div>
+  `;
+}
+
+// ===== GLOBAL SEARCH =====
+let globalSearchTimer = null;
+const globalSearchInput = document.getElementById("globalSearch");
+const searchResultsEl = document.getElementById("searchResults");
+
+globalSearchInput.addEventListener("input", () => {
+  clearTimeout(globalSearchTimer);
+  const q = globalSearchInput.value.trim();
+  if(q.length < 2){ searchResultsEl.hidden = true; return; }
+  globalSearchTimer = setTimeout(() => runGlobalSearch(q), 300);
+});
+
+document.addEventListener("click", e => {
+  if(!e.target.closest(".topbar")) searchResultsEl.hidden = true;
+});
+
+async function runGlobalSearch(q){
+  const res = await apiFetch(`/api/search?q=${encodeURIComponent(q)}`);
+  if(!res.ok) return;
+  const data = await res.json();
+  renderSearchResults(data);
+}
+
+function renderSearchResults(data){
+  const groups = [];
+  if(data.customers.length){
+    groups.push(`<div class="search-group-title">Клієнти</div>` + data.customers.map(c => `
+      <div class="search-result-item" data-type="customer" data-id="${c.id}">
+        <div class="search-result-name">${esc(c.name)}</div>
+        <div class="search-result-sub">${esc(c.phone)||"—"}</div>
+      </div>`).join(""));
+  }
+  if(data.orders.length){
+    groups.push(`<div class="search-group-title">Заявки</div>` + data.orders.map(o => `
+      <div class="search-result-item" data-type="order" data-id="${o.id}">
+        <div class="search-result-name">№${o.id} · ${esc(o.name)||"Без імені"} · ${o.total} ₴</div>
+        <div class="search-result-sub">${esc(o.phone)||"—"} · ${ORD_STATUS[o.status]||o.status}</div>
+      </div>`).join(""));
+  }
+  if(data.conversations.length){
+    groups.push(`<div class="search-group-title">Повідомлення</div>` + data.conversations.map(c => `
+      <div class="search-result-item" data-type="conv" data-ch="${c.channel}" data-eid="${esc(c.external_id)}">
+        <div class="search-result-name">${esc(c.customer_name)||"Без імені"} · ${CH_LABELS[c.channel]||c.channel}</div>
+        <div class="search-result-sub">${esc(c.snippet)}</div>
+      </div>`).join(""));
+  }
+
+  searchResultsEl.innerHTML = groups.join("") || `<div class="search-empty">Нічого не знайдено</div>`;
+  searchResultsEl.hidden = false;
+
+  searchResultsEl.querySelectorAll(".search-result-item").forEach(el => {
+    el.addEventListener("click", () => {
+      searchResultsEl.hidden = true;
+      globalSearchInput.value = "";
+      const type = el.dataset.type;
+      if(type === "customer"){
+        document.querySelector('[data-section="customers"]').click();
+        setTimeout(() => openCustomer(parseInt(el.dataset.id)), 150);
+      } else if(type === "order"){
+        document.querySelector('[data-section="orders"]').click();
+      } else if(type === "conv"){
+        document.querySelector('[data-section="inbox"]').click();
+        openConv(el.dataset.ch, el.dataset.eid);
+      }
+    });
+  });
+}
+
+// ===== OPERATORS =====
+document.getElementById("addOperatorBtn").addEventListener("click", async () => {
+  const name = document.getElementById("opName").value.trim();
+  const login = document.getElementById("opLogin").value.trim();
+  const password = document.getElementById("opPassword").value;
+  const statusEl = document.getElementById("opStatus");
+  statusEl.textContent = ""; statusEl.className = "form-status";
+  if(!name || !login || !password){ statusEl.textContent = "Заповніть всі поля"; statusEl.classList.add("err"); return; }
+  const res = await apiFetch("/api/operators", "POST", {name, login, password});
+  if(res.ok){
+    document.getElementById("opName").value = "";
+    document.getElementById("opLogin").value = "";
+    document.getElementById("opPassword").value = "";
+    statusEl.textContent = "Додано!"; statusEl.classList.add("ok");
+    loadOperators();
+  } else {
+    const err = await res.json().catch(()=>({}));
+    statusEl.textContent = err.detail || "Помилка"; statusEl.classList.add("err");
+  }
+});
+
+async function loadOperators(){
+  const res = await apiFetch("/api/operators");
+  if(!res.ok) return;
+  const ops = await res.json();
+  const list = document.getElementById("operatorsList");
+  list.innerHTML = ops.map(o => `
+    <li class="pub-item">
+      <div class="pub-item-top">
+        <span>${esc(o.name)} <span style="opacity:.6;font-family:var(--mono)">@${esc(o.login)}</span></span>
+        <span class="${o.active?"pub-status-ok":"pub-status-partial"}">${o.active?"Активний":"Вимкнено"}</span>
+      </div>
+      <button class="esc-btn ${o.active?"esc-human":"esc-sales"}" style="margin-top:6px" onclick="toggleOperator(${o.id}, ${!o.active})">
+        ${o.active ? "Деактивувати" : "Активувати"}
+      </button>
+    </li>
+  `).join("") || "<li style='font-size:13px;color:rgba(34,27,20,.5)'>Операторів ще немає</li>";
+}
+
+async function toggleOperator(id, active){
+  await apiFetch(`/api/operators/${id}`, "PATCH", {active});
+  loadOperators();
+}
+
+// ===== KNOWLEDGE BASE =====
+document.getElementById("addKnowledgeBtn").addEventListener("click", async () => {
+  const title = document.getElementById("kbTitle").value.trim();
+  const content = document.getElementById("kbContent").value.trim();
+  const statusEl = document.getElementById("kbStatus");
+  statusEl.textContent = ""; statusEl.className = "form-status";
+  if(!title || !content){ statusEl.textContent = "Заповніть заголовок і текст"; statusEl.classList.add("err"); return; }
+  const res = await apiFetch("/api/knowledge", "POST", {title, content});
+  if(res.ok){
+    document.getElementById("kbTitle").value = "";
+    document.getElementById("kbContent").value = "";
+    statusEl.textContent = "Додано!"; statusEl.classList.add("ok");
+    loadKnowledge();
+  } else { statusEl.textContent = "Помилка"; statusEl.classList.add("err"); }
+});
+
+async function loadKnowledge(){
+  const res = await apiFetch("/api/knowledge");
+  if(!res.ok) return;
+  const entries = await res.json();
+  const list = document.getElementById("knowledgeList");
+  list.innerHTML = entries.map(e => `
+    <li class="pub-item">
+      <div class="pub-item-top">
+        <span>${esc(e.title)}</span>
+        <span class="${e.active?"pub-status-ok":"pub-status-partial"}">${e.active?"Активний":"Вимкнено"}</span>
+      </div>
+      <div style="font-size:13px;color:rgba(34,27,20,.7);margin-bottom:6px">${esc(e.content)}</div>
+      <div style="display:flex;gap:6px">
+        <button class="esc-btn ${e.active?"esc-human":"esc-sales"}" onclick="toggleKnowledge(${e.id}, ${!e.active})">${e.active?"Вимкнути":"Увімкнути"}</button>
+        <button class="esc-btn esc-done" onclick="deleteKnowledge(${e.id})">Видалити</button>
+      </div>
+    </li>
+  `).join("") || "<li style='font-size:13px;color:rgba(34,27,20,.5)'>Записів ще немає</li>";
+}
+
+async function toggleKnowledge(id, active){
+  await apiFetch(`/api/knowledge/${id}`, "PATCH", {active});
+  loadKnowledge();
+}
+
+async function deleteKnowledge(id){
+  await apiFetch(`/api/knowledge/${id}`, "DELETE");
+  loadKnowledge();
+}
+
 // ===== POLLING =====
 function startPolling(){
   stopPolling();
   pollTimer = setInterval(async () => {
     loadInbox();
+    checkNewOrders();
     if(activeConv) loadThread();
     const sec = document.querySelector(".nav-item.active")?.dataset?.section;
     if(sec === "kanban") loadKanban();
@@ -539,7 +841,10 @@ async function loadKanbanConversations(){
         <p class="kanban-card-msg">${esc(c.last_message)}</p>
         <div class="kanban-card-footer">
           <span class="kanban-card-time">${fmtTime(c.last_at)}</span>
-          ${c.quality_score ? `<span class="status-pill" style="background:#f3e5f5;color:#4a148c">★${c.quality_score}</span>` : ""}
+          <span style="display:flex;gap:4px">
+            ${c.assigned_to ? `<span class="channel-pill-small">👤 ${esc(c.assigned_to)}</span>` : ""}
+            ${c.quality_score ? `<span class="status-pill" style="background:#f3e5f5;color:#4a148c">★${c.quality_score}</span>` : ""}
+          </span>
         </div>
       </div>
     `).join("") || '<p class="kanban-empty-col">Порожньо</p>';

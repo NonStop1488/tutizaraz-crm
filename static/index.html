@@ -12,7 +12,8 @@
   <form id="loginForm" class="login-card">
     <div class="login-logo">Тут<span class="amp">&amp;</span>Зараз</div>
     <p class="login-sub">Панель управління</p>
-    <label>Пароль<input type="password" id="loginPassword" required autofocus></label>
+    <label>Логін<input type="text" id="loginLogin" required autofocus autocomplete="username"></label>
+    <label>Пароль<input type="password" id="loginPassword" required autocomplete="current-password"></label>
     <button type="submit" class="btn btn-primary">Увійти</button>
     <p id="loginError" class="error"></p>
   </form>
@@ -21,8 +22,13 @@
 <div id="appScreen" class="app-layout" hidden>
   <aside class="sidebar">
     <div class="sidebar-logo">Тут<span class="amp">&amp;</span>Зараз</div>
+    <div class="sidebar-operator" id="sidebarOperator"></div>
     <nav class="sidebar-nav">
-      <button class="nav-item active" data-section="inbox">
+      <button class="nav-item active" data-section="dashboard">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        Дашборд
+      </button>
+      <button class="nav-item" data-section="inbox">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         Повідомлення
         <span class="nav-badge" id="inboxBadge" hidden>0</span>
@@ -30,6 +36,7 @@
       <button class="nav-item" data-section="orders">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         Заявки
+        <span class="nav-badge" id="ordersBadge" hidden>0</span>
       </button>
       <button class="nav-item" data-section="publish">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
@@ -59,8 +66,24 @@
   </aside>
 
   <main class="content">
+    <div class="topbar">
+      <div class="topbar-search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="topbar-search-icon"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+        <input type="text" id="globalSearch" placeholder="Пошук клієнта, заявки чи повідомлення...">
+      </div>
+      <div id="searchResults" class="search-results" hidden></div>
+    </div>
+    <!-- DASHBOARD -->
+    <section id="dashboardSection" class="section">
+      <div class="panel-header" style="padding:16px 24px">
+        <span class="panel-title">Дашборд</span>
+        <button id="refreshDashboard" class="icon-btn" title="Оновити"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-.26-3.53"/></svg></button>
+      </div>
+      <div id="dashboardContent" style="padding:0 24px 24px"></div>
+    </section>
+
     <!-- INBOX -->
-    <section id="inboxSection" class="section">
+    <section id="inboxSection" class="section" hidden>
       <div class="inbox-layout">
         <div class="conv-list-panel">
           <div class="panel-header">
@@ -73,6 +96,9 @@
                 <option value="sales">Продажі</option>
                 <option value="done">Завершені</option>
               </select>
+              <button id="muteToggle" class="icon-btn" title="Звук сповіщень">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+              </button>
               <button id="refreshInbox" class="icon-btn" title="Оновити">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-.26-3.53"/></svg>
               </button>
@@ -180,6 +206,29 @@
           <p class="channel-desc">Zadarma або інший SIP-провайдер. Дзвінки потрапляють у CRM автоматично.</p>
           <p class="channel-tip">Webhook URL: tutizaraz-crm.onrender.com/webhooks/telephony</p>
         </div>
+      </div>
+
+      <div class="panel-header" style="padding:8px 24px"><span class="panel-title">Оператори</span></div>
+      <div style="padding:0 24px 24px;display:grid;grid-template-columns:1fr 1.4fr;gap:16px;align-items:start">
+        <div class="card">
+          <label class="field-label">Ім'я<input type="text" id="opName" placeholder="Ім'я оператора"></label>
+          <label class="field-label">Логін<input type="text" id="opLogin" placeholder="Логін для входу"></label>
+          <label class="field-label">Пароль<input type="password" id="opPassword" placeholder="Пароль"></label>
+          <button id="addOperatorBtn" class="btn btn-primary" style="margin-top:4px">Додати оператора</button>
+          <p id="opStatus" class="form-status"></p>
+        </div>
+        <ul id="operatorsList" class="pub-list"></ul>
+      </div>
+
+      <div class="panel-header" style="padding:8px 24px"><span class="panel-title">База знань AI</span></div>
+      <div style="padding:0 24px 24px;display:grid;grid-template-columns:1fr 1.4fr;gap:16px;align-items:start">
+        <div class="card">
+          <label class="field-label">Заголовок<input type="text" id="kbTitle" placeholder="Напр.: Акція на піци"></label>
+          <label class="field-label">Текст<textarea id="kbContent" rows="4" placeholder="Що саме має знати AI..."></textarea></label>
+          <button id="addKnowledgeBtn" class="btn btn-primary" style="margin-top:4px">Додати запис</button>
+          <p id="kbStatus" class="form-status"></p>
+        </div>
+        <ul id="knowledgeList" class="pub-list"></ul>
       </div>
     </section>
 
